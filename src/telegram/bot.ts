@@ -103,14 +103,13 @@ export class TelegramCopilotBot implements Notifier {
         const url = this.authHandler.getAuthUrl();
         await ctx.reply(
           [
-            '🔐 *FYERS Daily Auth*',
+            '🔐 FYERS Daily Auth',
             '1. Open this link and log in:',
             url,
             '',
-            '2. Copy the redirected URL (or `auth_code`) and reply:',
-            '`/auth <paste_url_or_code>`',
+            '2. Copy the redirected URL (or auth_code) and reply:',
+            '/auth <paste_url_or_code>',
           ].join('\n'),
-          { parse_mode: 'Markdown' },
         );
         return;
       }
