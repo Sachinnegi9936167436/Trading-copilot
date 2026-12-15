@@ -1,0 +1,35 @@
+{
+  "name": "fyers-intraday-copilot",
+  "version": "1.0.0",
+  "description": "Read-only single-focus NSE intraday trading co-pilot and Telegram alert system integrated with FYERS API v3",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "dev:us": "tsx src/index.ts --us",
+    "fyers:auth": "tsx src/scripts/fyersAuth.ts",
+    "replay": "tsx src/scripts/replayDemo.ts",
+    "backtest:fyers": "tsx src/scripts/fyersBacktest.ts",
+    "scan:history": "tsx src/scripts/scanHistory.ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.4.1",
+    "dotenv": "^16.4.7",
+    "fyers-api-v3": "^1.3.4",
+    "grammy": "^1.33.0",
+    "mongodb": "^7.10.0",
+    "rss-parser": "^3.13.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
