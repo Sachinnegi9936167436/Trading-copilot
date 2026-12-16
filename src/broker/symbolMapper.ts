@@ -53,12 +53,13 @@ function buildOptionSymbol(
   explicitExpiry?: string,
   referenceDate: Date = new Date(),
 ): string {
+  const exchange = underlying === 'SENSEX' ? 'BSE' : 'NSE';
   if (explicitExpiry) {
-    return `NSE:${underlying}${explicitExpiry.toUpperCase()}${strike}${optionType}`;
+    return `${exchange}:${underlying}${explicitExpiry.toUpperCase()}${strike}${optionType}`;
   }
   const yy = String(referenceDate.getFullYear()).slice(-2);
   const mmm = MONTH_CODES[referenceDate.getMonth()];
-  return `NSE:${underlying}${yy}${mmm}${strike}${optionType}`;
+  return `${exchange}:${underlying}${yy}${mmm}${strike}${optionType}`;
 }
 
 /**
@@ -94,7 +95,8 @@ export function resolveSymbol(
     const isOpt = /(CE|PE)$/.test(cleaned) && !cleaned.endsWith('-EQ') && !cleaned.endsWith('-INDEX');
     let underlyingSymbol: string | undefined;
     if (isOpt) {
-      if (cleaned.includes('BANKNIFTY')) underlyingSymbol = INDEX_MAP.BANKNIFTY;
+      if (cleaned.includes('SENSEX')) underlyingSymbol = INDEX_MAP.SENSEX;
+      else if (cleaned.includes('BANKNIFTY')) underlyingSymbol = INDEX_MAP.BANKNIFTY;
       else if (cleaned.includes('FINNIFTY')) underlyingSymbol = INDEX_MAP.FINNIFTY;
       else if (cleaned.includes('NIFTY')) underlyingSymbol = INDEX_MAP.NIFTY;
     }
