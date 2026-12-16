@@ -10,7 +10,7 @@ const EnvSchema = z.object({
   TOTAL_CAPITAL: z.coerce.number().positive().default(10000),
   MAX_RISK_PER_TRADE: z.coerce.number().positive().default(50),
   MAX_DAILY_LOSS: z.coerce.number().positive().default(100),
-  MAX_TRADES_PER_DAY: z.coerce.number().int().positive().default(2),
+  MAX_TRADES_PER_DAY: z.coerce.number().int().nonnegative().default(0),
   MIN_RISK_REWARD: z.coerce.number().positive().default(2),
   INTRADAY_CUTOFF_IST: z
     .string()

@@ -104,6 +104,8 @@ export interface ConfluenceReport {
   reasons: string[];
 }
 
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
+
 export interface TradeSetup {
   id: string;
   symbol: string;
@@ -121,6 +123,8 @@ export interface TradeSetup {
   indicators: IndicatorSnapshot;
   confluence?: ConfluenceReport;
   optionSuggestion?: OptionSuggestion;
+  riskLevel?: RiskLevel;
+  riskReasons?: string[];
 }
 
 export interface OpenTrade {

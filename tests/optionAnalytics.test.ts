@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeOptionChain, type OptionChainItem } from '../src/broker/optionAnalytics.js';
-import type { OptionSuggestion } from '../src/types/index.js';
+import type { Candle, OptionSuggestion, TradeSetup } from '../src/types/index.js';
+import type { MarketDataHandlers, MarketDataProvider } from '../src/broker/types.js';
+import { loadConfig } from '../src/config/env.js';
+import { CopilotDatabase } from '../src/db/sqlite.js';
+import { NewsShield } from '../src/news/newsShield.js';
+import { TradingStateMachine, type Notifier } from '../src/engine/stateMachine.js';
 
 describe('Option Chain Analytics & Smart Strike Selection', () => {
   const fallback: OptionSuggestion = {
@@ -62,5 +67,91 @@ describe('Option Chain Analytics & Smart Strike Selection', () => {
     expect(res.iv).toBe(34.5);
     expect(res.oiBiasWarning).toContain('Fresh Call writing');
     expect(res.oiBiasWarning).toContain('High IV (34.5%)');
+  });
+
+  it('promotes NIFTY index signal to the Option Contract and switches live chart & trade to it', async () => {
+    const baseTime = Date.parse('2026-12-15T10:30:00+05:30');
+    let price = 24000;
+    const spotCandles: Candle[] = Array.from({ length: 60 }, (_, i) => {
+      const delta = i % 2 === 0 ? -3 : 6;
+      const open = price;
+      price += delta;
+      return {
+        timestamp: baseTime - (59 - i) * 300_000,
+        open,
+        high: Math.max(open, price) + 4,
+        low: Math.min(open, price) - 4,
+        close: price,
+        volume: 1000,
+      };
+    });
+    const optCandles: Candle[] = Array.from({ length: 20 }, (_, i) => ({
+      timestamp: baseTime - (19 - i) * 300_000,
+      open: 135 + i * 0.2,
+      high: 142 + i * 0.2,
+      low: 133 + i * 0.2,
+      close: 140 + i * 0.2,
+      volume: 5000,
+    }));
+
+    const subscribedSymbols: string[][] = [];
+    const mockBroker: MarketDataProvider = {
+      name: 'MOCK_OPTION_FLOW',
+      async getHistorical5mCandles(sym) {
+        return sym.includes('CE') ? optCandles : spotCandles.slice(0, 59);
+      },
+      async subscribe(syms) {
+        subscribedSymbols.push(syms);
+      },
+      async unsubscribeAll() {},
+      async disconnect() {},
+      async getOptionChainSuggestion() {
+        return {
+          contractSymbol: 'NSE:NIFTY26DEC24000CE',
+          strike: 24000,
+          optionType: 'CE',
+          premiumLtp: 140,
+          lotSize: 75,
+          itmAlternative: '23950 CE',
+          selectedMode: 'ATM',
+        };
+      },
+    };
+
+    const setups: TradeSetup[] = [];
+    const notifier: Notifier = {
+      async sendMessage() {},
+      async sendSetupCard(s) {
+        setups.push(s);
+      },
+    };
+
+    const db = new CopilotDatabase(':memory:');
+    const cfg = loadConfig({ TRADING_MODE: 'PAPER', SQLITE_DB_PATH: ':memory:' });
+    const machine = new TradingStateMachine(
+      cfg,
+      db,
+      mockBroker,
+      new NewsShield(db),
+      notifier,
+      () => baseTime,
+    );
+    await machine.init();
+    await machine.watch('NIFTY');
+
+    // Emit the 60th strong bullish spot candle to trigger CALL signal
+    await machine.handle5mCandleClosed('NSE:NIFTY50-INDEX', spotCandles[59]);
+
+    expect(setups.length).toBe(1);
+    expect(setups[0].symbol).toBe('NSE:NIFTY26DEC24000CE');
+    expect(setups[0].entryPrice).toBe(140);
+    expect(setups[0].qty).toBe(75);
+    expect(subscribedSymbols[subscribedSymbols.length - 1]).toEqual(['NSE:NIFTY26DEC24000CE']);
+    expect(machine.getChartPayload().candles[0].open).toBe(optCandles[0].open);
+
+    const enterRes = await machine.enterTrade();
+    expect(enterRes.ok).toBe(true);
+    expect(machine.getSnapshot().openTrade?.symbol).toBe('NSE:NIFTY26DEC24000CE');
+    await db.close();
   });
 });

@@ -559,11 +559,15 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
         lockBanner.style.display = 'none';
       }
 
-      document.getElementById('hdr-symbol').textContent = data.watchedSymbol
-        ? data.watchedSymbol.rawInput + ' (' + data.watchedSymbol.fyersSymbol + ')'
-        : (data.openTrade ? data.openTrade.rawSymbol : '—');
+      document.getElementById('hdr-symbol').textContent = data.openTrade
+        ? data.openTrade.rawSymbol + ' (' + data.openTrade.symbol + ')'
+        : (data.pendingSetup
+          ? data.pendingSetup.rawSymbol + ' (' + data.pendingSetup.symbol + ')'
+          : (data.watchedSymbol ? data.watchedSymbol.rawInput + ' (' + data.watchedSymbol.fyersSymbol + ')' : '—'));
       document.getElementById('hdr-ltp').textContent = data.lastLtp !== null ? ccy + Number(data.lastLtp).toFixed(2) : '—';
-      document.getElementById('hdr-trades').textContent = data.dailySummary.tradesCount + ' / ' + (data.maxTradesPerDay || 2);
+      document.getElementById('hdr-trades').textContent = data.maxTradesPerDay > 0
+        ? data.dailySummary.tradesCount + ' / ' + data.maxTradesPerDay
+        : String(data.dailySummary.tradesCount);
 
       const pnl = data.dailySummary.netPnl;
       const pnlEl = document.getElementById('hdr-pnl');
@@ -734,8 +738,13 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
               : '')
           : '';
 
+        const riskHtml = active.riskLevel
+          ? '<div class="kv"><span class="k">Risk Level</span><strong class="' + (active.riskLevel === 'LOW' ? 'pos' : active.riskLevel === 'HIGH' ? 'neg' : 'warn') + '">' + active.riskLevel + '</strong></div>'
+          : '';
+
         panel.innerHTML = [
           '<div class="kv"><span class="k">Signal</span><strong>' + dirLabel + ' (' + active.qty + ' qty)</strong></div>',
+          riskHtml,
           confHtml,
           optHtml,
           '<div class="kv"><span class="k">Entry</span><span>' + ccy + active.entryPrice.toFixed(2) + '</span></div>',

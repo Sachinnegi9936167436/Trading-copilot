@@ -276,6 +276,18 @@ export class TradingStateMachine {
   }
 
   private async startInTradeSubscription(symbol: string): Promise<void> {
+    // Load target symbol's own 5m candles when switching from spot index to an option contract
+    if (this.watchedSymbol?.fyersSymbol !== symbol || this.candleHistory5m.length === 0) {
+      try {
+        const candles = await this.broker.getHistorical5mCandles(symbol, 100);
+        if (candles.length > 0) {
+          this.candleHistory5m = candles;
+        }
+      } catch {
+        // Keep existing history if option history is temporarily unavailable
+      }
+    }
+
     // Unsubscribe from entry scanning and monitor ONLY the active trade symbol
     await this.broker.unsubscribeAll();
     await this.broker.subscribe([symbol], {
@@ -289,6 +301,7 @@ export class TradingStateMachine {
         await this.notifier.sendMessage(`⚠️ Market data error: ${err.message}`);
       },
     });
+    this.emitUpdate();
   }
 
   /**
@@ -353,8 +366,14 @@ export class TradingStateMachine {
       return { ok: false, message: 'No pending setup to skip.' };
     }
     const skippedId = this.pendingSetup.id;
+    const wasOptionSetup = this.watchedSymbol?.isIndexSpot && this.pendingSetup.symbol !== this.watchedSymbol.fyersSymbol;
     this.pendingSetup = null;
     this.persist();
+    if (wasOptionSetup && this.watchedSymbol) {
+      this.formingCandle5m = null;
+      this.lastLtp = null;
+      await this.startWatchingSubscription(this.watchedSymbol);
+    }
     return { ok: true, message: `Skipped setup ${skippedId.slice(0, 8)}. Continuing to watch ${this.watchedSymbol?.rawInput}.` };
   }
 
@@ -425,9 +444,9 @@ export class TradingStateMachine {
     this.newsShield.setWatchedSymbol(null);
     await this.broker.unsubscribeAll();
 
-    // Check daily lockout rules: trades == MAX_TRADES_PER_DAY OR netPnl <= -MAX_DAILY_LOSS
+    // Check daily lockout rules: MAX_TRADES_PER_DAY (>0) OR netPnl <= -MAX_DAILY_LOSS
     const summary = buildDailySummary(this.tradingDateIst, this.todayTrades, false);
-    if (summary.tradesCount >= this.config.MAX_TRADES_PER_DAY) {
+    if (this.config.MAX_TRADES_PER_DAY > 0 && summary.tradesCount >= this.config.MAX_TRADES_PER_DAY) {
       this.state = 'LOCKED_OUT';
       this.lockoutReason = `Max trades per day (${this.config.MAX_TRADES_PER_DAY}) reached`;
     } else if (summary.netPnl <= -Math.abs(this.config.MAX_DAILY_LOSS)) {
@@ -498,7 +517,7 @@ export class TradingStateMachine {
       return this.buildChartPayload(this.candleHistory5m, 5);
     }
 
-    const activeSymbol = this.openTrade?.symbol ?? this.watchedSymbol?.fyersSymbol;
+    const activeSymbol = this.openTrade?.symbol ?? this.pendingSetup?.symbol ?? this.watchedSymbol?.fyersSymbol;
     if (!activeSymbol) {
       return this.buildChartPayload([], validTf);
     }
@@ -575,7 +594,7 @@ export class TradingStateMachine {
     const ema50 = allCandles.length >= 50 ? calculateEmaSeries(closes, 50) : [];
     const rsi14 = allCandles.length > 14 ? calculateRsiSeries(closes, 14) : [];
 
-    const activeSymbol = this.openTrade?.symbol ?? this.watchedSymbol?.fyersSymbol ?? '';
+    const activeSymbol = this.openTrade?.symbol ?? this.pendingSetup?.symbol ?? this.watchedSymbol?.fyersSymbol ?? '';
     const newsStatus = activeSymbol
       ? this.newsShield.evaluate(activeSymbol, this.nowFn())
       : { severity: 'CLEAR' as const, source: 'NONE' as const, reason: 'Idle' };
@@ -630,7 +649,12 @@ export class TradingStateMachine {
   }
 
   async handle5mCandleClosed(symbol: string, candle: Candle): Promise<void> {
-    if (this.watchedSymbol && symbol !== this.watchedSymbol.fyersSymbol && this.openTrade?.symbol !== symbol) {
+    if (
+      this.watchedSymbol &&
+      symbol !== this.watchedSymbol.fyersSymbol &&
+      this.pendingSetup?.symbol !== symbol &&
+      this.openTrade?.symbol !== symbol
+    ) {
       return;
     }
 
@@ -691,16 +715,56 @@ export class TradingStateMachine {
               const delta = suggestion.selectedMode === 'ITM' ? 0.65 : 0.5;
               const spotRisk = Math.abs(evaluation.setup.entryPrice - evaluation.setup.stopLoss);
               const spotReward = Math.abs(evaluation.setup.targetPrice - evaluation.setup.entryPrice);
-              suggestion.estimatedOptionSl = Number(
-                Math.max(1, suggestion.premiumLtp - spotRisk * delta).toFixed(2),
+              const optEntry = Number(suggestion.premiumLtp.toFixed(2));
+              const optSl = Number(Math.max(1, optEntry - spotRisk * delta).toFixed(2));
+              const optRisk = Math.max(0.5, Number((optEntry - optSl).toFixed(2)));
+              const optTrail = Number((optEntry + optRisk).toFixed(2));
+              const optTarget = Number(
+                (optEntry + Math.max(optRisk * this.config.MIN_RISK_REWARD, spotReward * delta)).toFixed(2),
               );
-              suggestion.estimatedOptionTarget = Number(
-                (suggestion.premiumLtp + spotReward * delta).toFixed(2),
-              );
+
+              suggestion.estimatedOptionSl = optSl;
+              suggestion.estimatedOptionTarget = optTarget;
+
+              // Promote the setup to the actual Option Contract (CE or PE buy = LONG premium)
+              const optLabel = `${this.watchedSymbol.rawInput} ${suggestion.strike} ${suggestion.optionType}`;
+              evaluation.setup = {
+                ...evaluation.setup,
+                symbol: suggestion.contractSymbol,
+                rawSymbol: optLabel,
+                direction: 'LONG',
+                entryPrice: optEntry,
+                stopLoss: optSl,
+                trailLevel: optTrail,
+                targetPrice: optTarget,
+                qty: suggestion.lotSize,
+                riskAmount: Number((optRisk * suggestion.lotSize).toFixed(2)),
+                rewardAmount: Number(((optTarget - optEntry) * suggestion.lotSize).toFixed(2)),
+                estimatedCharges: calculateFyersIntradayFees(
+                  optEntry,
+                  optTarget,
+                  suggestion.lotSize,
+                  'LONG',
+                ),
+                optionSuggestion: suggestion,
+              };
+
+              // Switch live chart & subscription to the Option Contract so user sees its live chart
+              try {
+                this.formingCandle5m = null;
+                await this.startInTradeSubscription(suggestion.contractSymbol);
+                this.lastLtp = optEntry;
+              } catch {
+                // Keep spot chart if option history/subscription fails
+              }
+            } else {
+              evaluation.setup.optionSuggestion = suggestion;
             }
-            evaluation.setup.optionSuggestion = suggestion;
           }
         }
+        const riskAssessment = this.classifySetupRisk(evaluation.setup, newsStatus);
+        evaluation.setup.riskLevel = riskAssessment.level;
+        evaluation.setup.riskReasons = riskAssessment.reasons;
         this.pendingSetup = evaluation.setup;
         this.persist();
         await this.notifier.sendSetupCard(evaluation.setup);
@@ -730,7 +794,7 @@ export class TradingStateMachine {
   async handleTick(tick: Tick): Promise<void> {
     await this.checkIntradayCutoff(tick.timestamp);
 
-    const activeSym = this.openTrade?.symbol ?? this.watchedSymbol?.fyersSymbol;
+    const activeSym = this.openTrade?.symbol ?? this.pendingSetup?.symbol ?? this.watchedSymbol?.fyersSymbol;
     if (activeSym && tick.symbol === activeSym) {
       this.lastLtp = tick.ltp;
       const bucketStart = Math.floor(tick.timestamp / 300_000) * 300_000;
@@ -929,6 +993,61 @@ export class TradingStateMachine {
       'Use `/watch <SYMBOL>` to monitor the top candidate.',
     ];
     return lines.join('\n');
+  }
+
+  private classifySetupRisk(
+    setup: TradeSetup,
+    newsStatus: { severity: string; reason: string },
+  ): { level: 'LOW' | 'MEDIUM' | 'HIGH'; reasons: string[] } {
+    const reasons: string[] = [];
+    let highFlags = 0;
+    let medFlags = 0;
+
+    const score = setup.confluence?.score ?? 65;
+    if (score < 65) {
+      highFlags++;
+      reasons.push(`Moderate confluence (${score}/100)`);
+    } else if (score < 85) {
+      medFlags++;
+    }
+
+    if (newsStatus.severity === 'CAUTION') {
+      highFlags++;
+      reasons.push('News CAUTION');
+    }
+
+    if (setup.optionSuggestion?.isExpiryDay) {
+      highFlags++;
+      reasons.push('0-DTE expiry volatility');
+    }
+    if (setup.optionSuggestion?.oiBiasWarning) {
+      highFlags++;
+      reasons.push(setup.optionSuggestion.oiBiasWarning);
+    }
+    if (
+      setup.optionSuggestion?.requiredCapital !== undefined &&
+      setup.optionSuggestion.requiredCapital > this.config.TOTAL_CAPITAL
+    ) {
+      medFlags++;
+      reasons.push(`Lot capital ₹${setup.optionSuggestion.requiredCapital.toFixed(0)} > ₹${this.config.TOTAL_CAPITAL}`);
+    }
+    if (setup.riskAmount > this.config.MAX_RISK_PER_TRADE * 3) {
+      highFlags++;
+      reasons.push(`High ₹ risk (₹${setup.riskAmount.toFixed(0)})`);
+    } else if (setup.riskAmount > this.config.MAX_RISK_PER_TRADE) {
+      medFlags++;
+    }
+
+    if (highFlags > 0) {
+      return { level: 'HIGH', reasons };
+    }
+    if (medFlags > 0) {
+      return {
+        level: 'MEDIUM',
+        reasons: reasons.length > 0 ? reasons : ['Standard intraday volatility'],
+      };
+    }
+    return { level: 'LOW', reasons: ['Strong A+ confluence & clean risk'] };
   }
 
   private async getNiftyBroadTrend(): Promise<'BULLISH' | 'BEARISH' | 'NEUTRAL'> {

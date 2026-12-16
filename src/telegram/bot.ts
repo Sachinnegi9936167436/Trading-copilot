@@ -4,11 +4,13 @@ import type { Notifier, TradingStateMachine } from '../engine/stateMachine.js';
 
 export function formatSetupCardText(setup: TradeSetup): string {
   const { indicators, estimatedCharges, optionSuggestion } = setup;
-  const dirLabel = formatDirectionLabel(setup.direction);
+  const dirLabel = optionSuggestion
+    ? `BUY ${optionSuggestion.optionType}`
+    : formatDirectionLabel(setup.direction);
   const lines = [
     `📊 *SETUP ALERT — ${setup.rawSymbol}* (${setup.symbol})`,
     `Signal: *${dirLabel}*`,
-    `Spot/Entry: \`₹${setup.entryPrice.toFixed(2)}\``,
+    `Entry: \`₹${setup.entryPrice.toFixed(2)}\``,
     `Stop-Loss: \`₹${setup.stopLoss.toFixed(2)}\``,
     `1:1 Trail Level: \`₹${setup.trailLevel.toFixed(2)}\``,
     `1:2 Target: \`₹${setup.targetPrice.toFixed(2)}\``,
@@ -16,14 +18,10 @@ export function formatSetupCardText(setup: TradeSetup): string {
 
   if (optionSuggestion) {
     lines.push(
-      `🎯 *Suggested Option (${optionSuggestion.selectedMode ?? 'ATM'})*: \`${optionSuggestion.contractSymbol}\`${optionSuggestion.premiumLtp !== undefined ? ` (LTP: ₹${optionSuggestion.premiumLtp.toFixed(2)})` : ''}`,
-      `Lot Size: \`${optionSuggestion.lotSize}\`${optionSuggestion.requiredCapital !== undefined ? ` | Capital: \`₹${optionSuggestion.requiredCapital.toFixed(0)}\`` : ''} | ITM Alt: \`${optionSuggestion.itmAlternative}\``,
+      `🎯 *Option (${optionSuggestion.selectedMode ?? 'ATM'})*: \`${optionSuggestion.contractSymbol}\`${optionSuggestion.premiumLtp !== undefined ? ` (LTP: ₹${optionSuggestion.premiumLtp.toFixed(2)})` : ''}`,
+      `Qty: \`${setup.qty}\` (1 Lot)${optionSuggestion.requiredCapital !== undefined ? ` | Capital: \`₹${optionSuggestion.requiredCapital.toFixed(0)}\`` : ''} | Risk: \`₹${setup.riskAmount.toFixed(0)}\` | Reward: \`₹${setup.rewardAmount.toFixed(0)}\``,
+      `Est. FYERS Charges: \`₹${estimatedCharges.totalCharges.toFixed(2)}\` | ITM Alt: \`${optionSuggestion.itmAlternative}\``,
     );
-    if (optionSuggestion.estimatedOptionSl !== undefined && optionSuggestion.estimatedOptionTarget !== undefined) {
-      lines.push(
-        `Est. Option SL: \`₹${optionSuggestion.estimatedOptionSl.toFixed(2)}\` | Est. Target: \`₹${optionSuggestion.estimatedOptionTarget.toFixed(2)}\``,
-      );
-    }
     if (optionSuggestion.pcr !== undefined || optionSuggestion.callWallStrike !== undefined) {
       const oichTag = optionSuggestion.oichBias ? ` | OICH \`${optionSuggestion.oichBias}\`` : '';
       const ivTag = optionSuggestion.iv !== undefined ? ` | IV \`${optionSuggestion.iv}%\`` : '';
@@ -52,6 +50,15 @@ export function formatSetupCardText(setup: TradeSetup): string {
     lines.push(
       `Confluence: *${setup.confluence.grade}* (\`${setup.confluence.score}/100\`) | Pattern: \`${patternStr}\``,
     );
+  }
+
+  if (setup.riskLevel) {
+    const icon = setup.riskLevel === 'LOW' ? '🟢' : setup.riskLevel === 'MEDIUM' ? '🟡' : '🔴';
+    const note =
+      setup.riskReasons && setup.riskReasons.length > 0
+        ? ` (${setup.riskReasons.join('; ')})`
+        : '';
+    lines.push(`${icon} *Risk Level*: *${setup.riskLevel}*${note}`);
   }
 
   return lines.join('\n');
