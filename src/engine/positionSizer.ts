@@ -1,4 +1,5 @@
 import type { Candle, IndicatorSnapshot, TradeDirection } from '../types/index.js';
+import { calculateAdxAndAtr } from '../indicators/marketStructure.js';
 
 export interface PositionSizingInput {
   direction: TradeDirection;
@@ -79,6 +80,16 @@ export function calculatePositionSizing(input: PositionSizingInput): PositionSiz
       return { valid: false, reason: 'No valid stop-loss level above entry' };
     }
     stopLoss = roundTick(recent5High > entryPrice ? recent5High : Math.min(...validAbove));
+  }
+
+  const { atr14 } = calculateAdxAndAtr(candles, 14);
+  if (atr14 !== null && atr14 > 0) {
+    const minSlDist = atr14 * 0.8;
+    if (direction === 'LONG' && entryPrice - stopLoss < minSlDist) {
+      stopLoss = roundTick(entryPrice - minSlDist);
+    } else if (direction === 'SHORT' && stopLoss - entryPrice < minSlDist) {
+      stopLoss = roundTick(entryPrice + minSlDist);
+    }
   }
 
   const riskPerShare = Math.abs(entryPrice - stopLoss);

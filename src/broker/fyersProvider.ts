@@ -2,6 +2,7 @@ import { fyersModel, fyersDataSocket } from 'fyers-api-v3';
 import type { Candle, OptionSuggestion, Tick, TradeDirection } from '../types/index.js';
 import type { MarketDataHandlers, MarketDataProvider } from './types.js';
 import { suggestOptionStrike } from './symbolMapper.js';
+import { analyzeOptionChain, type OptionChainItem } from './optionAnalytics.js';
 import { getIstDateString, getIstTimeParts } from '../utils/time.js';
 
 const TOKEN_EXPIRED_CODES = new Set([-8, -15, -16, -17]);
@@ -81,9 +82,27 @@ export class FyersProvider implements MarketDataProvider {
   }
 
   async getHistorical5mCandles(symbol: string, count = 100): Promise<Candle[]> {
+    return this.getHistoricalCandles(symbol, 5, count);
+  }
+
+  async getHistoricalCandles(
+    symbol: string,
+    timeframeMinutes: number,
+    count = 120,
+  ): Promise<Candle[]> {
+    const resolutionMap: Record<number, string> = {
+      1: '1',
+      5: '5',
+      10: '10',
+      15: '15',
+      30: '30',
+      60: '60',
+    };
+    const resolution = resolutionMap[timeframeMinutes] ?? '5';
+    const lookbackDays =
+      timeframeMinutes >= 60 ? 20 : timeframeMinutes >= 15 ? 10 : timeframeMinutes === 1 ? 2 : 5;
     const nowSec = Math.floor(Date.now() / 1000);
-    // Fetch last 5 trading days to ensure >= 50-100 5m candles even across weekends/holidays
-    const fromSec = nowSec - 5 * 24 * 60 * 60;
+    const fromSec = nowSec - lookbackDays * 24 * 60 * 60;
 
     let response: {
       s?: string;
@@ -95,7 +114,7 @@ export class FyersProvider implements MarketDataProvider {
     try {
       response = (await this.fyers.getHistory({
         symbol,
-        resolution: '5',
+        resolution,
         date_format: '0',
         range_from: String(fromSec),
         range_to: String(nowSec),
@@ -287,7 +306,7 @@ export class FyersProvider implements MarketDataProvider {
   ): Promise<OptionSuggestion | null> {
     const fallback = suggestOptionStrike(rawIndex, spotPrice, direction);
     try {
-      const url = `https://api-t1.fyers.in/data/optionchain-v3?symbol=${encodeURIComponent(spotSymbol)}&strikecount=2`;
+      const url = `https://api-t1.fyers.in/data/optionchain-v3?symbol=${encodeURIComponent(spotSymbol)}&strikecount=5`;
       const res = await fetch(url, {
         headers: {
           Authorization: `${this.cfg.appId}:${this.cfg.accessToken}`,
@@ -298,12 +317,9 @@ export class FyersProvider implements MarketDataProvider {
       const json = (await res.json()) as {
         s?: string;
         data?: {
-          optionsChain?: Array<{
-            symbol?: string;
-            strike_price?: number;
-            option_type?: 'CE' | 'PE';
-            ltp?: number;
-          }>;
+          optionsChain?: OptionChainItem[];
+          expiryData?: Array<{ date?: string }>;
+          indiavixData?: { ltp?: number };
         };
       };
 
@@ -312,26 +328,10 @@ export class FyersProvider implements MarketDataProvider {
         return fallback;
       }
 
-      const targetType = fallback.optionType;
-      const matches = chain.filter(
-        (item) => item.option_type === targetType && typeof item.strike_price === 'number',
-      );
-      if (matches.length === 0) return fallback;
-
-      matches.sort(
-        (a, b) =>
-          Math.abs((a.strike_price ?? 0) - spotPrice) -
-          Math.abs((b.strike_price ?? 0) - spotPrice),
-      );
-      const best = matches[0];
-      return {
-        contractSymbol: best.symbol ?? fallback.contractSymbol,
-        strike: best.strike_price ?? fallback.strike,
-        optionType: targetType,
-        premiumLtp: typeof best.ltp === 'number' ? best.ltp : undefined,
-        lotSize: fallback.lotSize,
-        itmAlternative: fallback.itmAlternative,
-      };
+      return analyzeOptionChain(chain, spotPrice, direction, fallback, Date.now(), {
+        expiryDate: json.data?.expiryData?.[0]?.date,
+        indiaVix: json.data?.indiavixData?.ltp,
+      });
     } catch {
       return fallback;
     }

@@ -115,9 +115,34 @@ async function main(): Promise<void> {
   }
 
   const summary = machine.getDailySummary();
-  await bot.sendMessage(
-    `✅ *HISTORICAL REPLAY COMPLETE* (${latestDate})\nTrades: ${summary.tradesCount} | Gross P&L: ₹${summary.grossPnl.toFixed(2)} | FYERS Charges: ₹${summary.totalCharges.toFixed(2)} | Net P&L: ₹${summary.netPnl.toFixed(2)}`,
-  );
+  const wins = summary.trades.filter((t) => t.netPnl > 0);
+  const losses = summary.trades.filter((t) => t.netPnl <= 0);
+  const winRate =
+    summary.tradesCount > 0 ? ((wins.length / summary.tradesCount) * 100).toFixed(1) : '0.0';
+  const grossWin = wins.reduce((acc, t) => acc + t.netPnl, 0);
+  const grossLoss = Math.abs(losses.reduce((acc, t) => acc + t.netPnl, 0));
+  const profitFactor =
+    grossLoss > 0 ? (grossWin / grossLoss).toFixed(2) : grossWin > 0 ? 'INF' : '0.00';
+
+  let equity = 0;
+  let peak = 0;
+  let maxDrawdown = 0;
+  for (const t of summary.trades) {
+    equity += t.netPnl;
+    if (equity > peak) peak = equity;
+    const dd = peak - equity;
+    if (dd > maxDrawdown) maxDrawdown = dd;
+  }
+
+  const scorecard = [
+    `✅ *HISTORICAL REPLAY COMPLETE* (${latestDate})`,
+    `Trades: ${summary.tradesCount} | Wins: ${wins.length} (${winRate}%) | Profit Factor: ${profitFactor}`,
+    `Max Drawdown: ₹${maxDrawdown.toFixed(2)} | Gross P&L: ₹${summary.grossPnl.toFixed(2)}`,
+    `FYERS Charges: ₹${summary.totalCharges.toFixed(2)} | Net P&L: ₹${summary.netPnl.toFixed(2)}`,
+  ].join('\n');
+
+  await bot.sendMessage(scorecard);
+  console.log('\n' + scorecard.replaceAll('*', ''));
   console.log('\nReplay complete! Press Ctrl+C to exit.');
 }
 

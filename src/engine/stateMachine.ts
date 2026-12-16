@@ -20,6 +20,8 @@ import { evaluateEntrySetup } from './strategy.js';
 import { calculateFyersIntradayFees, calculateTradePnl } from './fees.js';
 import {
   calculateEmaSeries,
+  calculateKeyLevels,
+  calculateLatestEma,
   calculateRsiSeries,
   calculateSessionVwapSeries,
   computeIndicatorSnapshot,
@@ -45,6 +47,8 @@ export class TradingStateMachine {
   private candleHistory5m: Candle[] = [];
   private formingCandle5m: Candle | null = null;
   private lastLtp: number | null = null;
+  private readonly tfCache = new Map<string, { fetchedAt: number; candles: Candle[] }>();
+  private niftyTrendCache: { fetchedAt: number; trend: 'BULLISH' | 'BEARISH' | 'NEUTRAL' } | null = null;
   private cutoffTimer: NodeJS.Timeout | null = null;
   private readonly updateListeners = new Set<() => void>();
 
@@ -481,18 +485,78 @@ export class TradingStateMachine {
 
   getChartPayload() {
     this.checkDayRollover();
-    const rawCandles = [...this.candleHistory5m];
-    if (this.formingCandle5m) {
+    return this.buildChartPayload(this.candleHistory5m, 5);
+  }
+
+  /**
+   * Returns chart payload for a requested timeframe (1, 5, 10, 15, 30, or 60 minutes).
+   */
+  async getChartPayloadForTimeframe(tfMinutes: number) {
+    this.checkDayRollover();
+    const validTf = [1, 5, 10, 15, 30, 60].includes(tfMinutes) ? tfMinutes : 5;
+    if (validTf === 5) {
+      return this.buildChartPayload(this.candleHistory5m, 5);
+    }
+
+    const activeSymbol = this.openTrade?.symbol ?? this.watchedSymbol?.fyersSymbol;
+    if (!activeSymbol) {
+      return this.buildChartPayload([], validTf);
+    }
+
+    const cacheKey = `${activeSymbol}:${validTf}`;
+    const now = this.nowFn();
+    const cached = this.tfCache.get(cacheKey);
+    let baseCandles: Candle[];
+
+    if (cached && now - cached.fetchedAt < 15_000) {
+      baseCandles = cached.candles;
+    } else if (this.broker.getHistoricalCandles) {
+      baseCandles = await this.broker.getHistoricalCandles(activeSymbol, validTf, 120);
+      this.tfCache.set(cacheKey, { fetchedAt: now, candles: baseCandles });
+    } else if (validTf > 5) {
+      // Fallback aggregation from 5m candles for providers without multi-TF history (e.g. MockReplayProvider)
+      const bucketMs = validTf * 60_000;
+      const buckets = new Map<number, Candle>();
+      for (const c of this.candleHistory5m) {
+        const b = Math.floor(c.timestamp / bucketMs) * bucketMs;
+        const ex = buckets.get(b);
+        if (!ex) buckets.set(b, { ...c, timestamp: b });
+        else {
+          ex.high = Math.max(ex.high, c.high);
+          ex.low = Math.min(ex.low, c.low);
+          ex.close = c.close;
+          ex.volume += c.volume;
+        }
+      }
+      baseCandles = Array.from(buckets.values()).sort((a, b) => a.timestamp - b.timestamp);
+    } else {
+      baseCandles = [...this.candleHistory5m];
+    }
+
+    return this.buildChartPayload(baseCandles, validTf);
+  }
+
+  private buildChartPayload(sourceCandles: Candle[], timeframeMinutes: number) {
+    const rawCandles = sourceCandles.map((c) => ({ ...c }));
+    const bucketMs = timeframeMinutes * 60_000;
+    const livePrice = this.formingCandle5m?.close ?? this.lastLtp;
+
+    if (livePrice !== null && rawCandles.length > 0) {
+      const nowBucket = Math.floor(this.nowFn() / bucketMs) * bucketMs;
       const last = rawCandles[rawCandles.length - 1];
-      if (last && Math.floor(this.formingCandle5m.timestamp / 1000) <= Math.floor(last.timestamp / 1000)) {
-        rawCandles[rawCandles.length - 1] = {
-          ...last,
-          high: Math.max(last.high, this.formingCandle5m.high),
-          low: Math.min(last.low, this.formingCandle5m.low),
-          close: this.formingCandle5m.close,
-        };
+      if (last.timestamp >= nowBucket) {
+        last.high = Math.max(last.high, livePrice);
+        last.low = Math.min(last.low, livePrice);
+        last.close = livePrice;
       } else {
-        rawCandles.push(this.formingCandle5m);
+        rawCandles.push({
+          timestamp: nowBucket,
+          open: this.formingCandle5m?.open ?? livePrice,
+          high: Math.max(this.formingCandle5m?.high ?? livePrice, livePrice),
+          low: Math.min(this.formingCandle5m?.low ?? livePrice, livePrice),
+          close: livePrice,
+          volume: this.formingCandle5m?.volume ?? 0,
+        });
       }
     }
 
@@ -515,11 +579,16 @@ export class TradingStateMachine {
     const newsStatus = activeSymbol
       ? this.newsShield.evaluate(activeSymbol, this.nowFn())
       : { severity: 'CLEAR' as const, source: 'NONE' as const, reason: 'Idle' };
+    const keyLevels = calculateKeyLevels(this.candleHistory5m, this.nowFn());
 
     return {
       state: this.state,
       mode: this.config.TRADING_MODE,
+      market: this.config.MARKET,
+      maxTradesPerDay: this.config.MAX_TRADES_PER_DAY,
+      timeframeMinutes,
       tradingDateIst: this.tradingDateIst,
+      keyLevels,
       watchedSymbol: this.watchedSymbol,
       lastLtp: this.lastLtp ?? allCandles[allCandles.length - 1]?.close ?? null,
       pendingSetup: this.pendingSetup,
@@ -583,6 +652,11 @@ export class TradingStateMachine {
       }
 
       const newsStatus = this.newsShield.evaluate(symbol, candle.timestamp);
+      const niftyTrend =
+        this.config.MARKET === 'NSE' && !this.watchedSymbol.isIndexSpot
+          ? await this.getNiftyBroadTrend()
+          : 'NEUTRAL';
+
       const evaluation = evaluateEntrySetup(
         this.watchedSymbol.fyersSymbol,
         this.watchedSymbol.rawInput,
@@ -595,6 +669,7 @@ export class TradingStateMachine {
         },
         this.watchedSymbol.isOption,
         Boolean(this.watchedSymbol.isIndexSpot),
+        { niftyTrend },
       );
 
       if (evaluation.setup) {
@@ -612,6 +687,17 @@ export class TradingStateMachine {
                 evaluation.setup.direction,
               );
           if (suggestion) {
+            if (suggestion.premiumLtp !== undefined) {
+              const delta = suggestion.selectedMode === 'ITM' ? 0.65 : 0.5;
+              const spotRisk = Math.abs(evaluation.setup.entryPrice - evaluation.setup.stopLoss);
+              const spotReward = Math.abs(evaluation.setup.targetPrice - evaluation.setup.entryPrice);
+              suggestion.estimatedOptionSl = Number(
+                Math.max(1, suggestion.premiumLtp - spotRisk * delta).toFixed(2),
+              );
+              suggestion.estimatedOptionTarget = Number(
+                (suggestion.premiumLtp + spotReward * delta).toFixed(2),
+              );
+            }
             evaluation.setup.optionSuggestion = suggestion;
           }
         }
@@ -725,6 +811,29 @@ export class TradingStateMachine {
       );
     }
 
+    // 2.5. 1:1.5 Profit-Lock Trail check (+0.5R lock)
+    const riskDist = Math.abs(trade.entryPrice - trade.initialStopLoss);
+    const lockTrigger = isLong
+      ? trade.entryPrice + riskDist * 1.5
+      : trade.entryPrice - riskDist * 1.5;
+    const lockHit = isLong ? tick.ltp >= lockTrigger : tick.ltp <= lockTrigger;
+    if (riskDist > 0 && lockHit && !trade.alertsSent.includes('TRAIL_LOCK_1_5')) {
+      const lockedSl = isLong
+        ? Number((trade.entryPrice + riskDist * 0.5).toFixed(2))
+        : Number((trade.entryPrice - riskDist * 0.5).toFixed(2));
+      const improvesSl = isLong
+        ? lockedSl > trade.currentStopLoss
+        : lockedSl < trade.currentStopLoss;
+      if (improvesSl) {
+        trade.currentStopLoss = lockedSl;
+        trade.alertsSent.push('TRAIL_LOCK_1_5');
+        this.persist();
+        await this.notifier.sendMessage(
+          `🔒 LOCK +0.5R PROFIT: ${trade.rawSymbol} reached 1:1.5 (₹${tick.ltp.toFixed(2)}). Virtual SL trailed to ₹${trade.currentStopLoss.toFixed(2)}.`,
+        );
+      }
+    }
+
     // 3. 1:2 Target check
     const targetHit = isLong ? tick.ltp >= trade.targetPrice : tick.ltp <= trade.targetPrice;
     if (targetHit) {
@@ -738,6 +847,110 @@ export class TradingStateMachine {
       if (trade.mode === 'PAPER') {
         await this.exitTrade(tick.ltp, 'TARGET_1_2_HIT');
       }
+    }
+  }
+
+  /**
+   * Scans a list of symbols using 5m historical candles and ranks active/near setups by Confluence Score.
+   */
+  async scanWatchlist(rawSymbols?: string[]): Promise<string> {
+    const defaults =
+      this.config.MARKET === 'US'
+        ? ['SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMD', 'META']
+        : ['NIFTY', 'BANKNIFTY', 'SBIN', 'RELIANCE', 'HDFCBANK', 'ICICIBANK', 'INFY', 'TCS'];
+    const targets = rawSymbols && rawSymbols.length > 0 ? rawSymbols.slice(0, 10) : defaults;
+
+    const results: Array<{
+      label: string;
+      status: string;
+      score: number;
+      detail: string;
+    }> = [];
+
+    for (const raw of targets) {
+      try {
+        const resolved = resolveSymbol(raw);
+        const candles = await this.broker.getHistorical5mCandles(resolved.fyersSymbol, 100);
+        if (candles.length < MIN_CANDLES_FOR_INDICATORS) {
+          results.push({ label: resolved.rawInput, status: 'WARMUP', score: 0, detail: `${candles.length} bars` });
+          continue;
+        }
+        const newsStatus = this.newsShield.evaluate(resolved.fyersSymbol, this.nowFn());
+        const evalRes = evaluateEntrySetup(
+          resolved.fyersSymbol,
+          resolved.rawInput,
+          candles,
+          newsStatus,
+          {
+            totalCapital: this.config.TOTAL_CAPITAL,
+            maxRiskPerTrade: this.config.MAX_RISK_PER_TRADE,
+            minRiskReward: this.config.MIN_RISK_REWARD,
+          },
+          resolved.isOption,
+          Boolean(resolved.isIndexSpot),
+        );
+
+        if (evalRes.setup) {
+          const dir = evalRes.setup.direction === 'LONG' ? 'CALL' : 'PUT';
+          const grade = evalRes.setup.confluence?.grade ?? 'B';
+          const score = evalRes.setup.confluence?.score ?? 60;
+          results.push({
+            label: resolved.rawInput,
+            status: `✅ ${dir} (${grade} ${score}/100)`,
+            score,
+            detail: `@ ${evalRes.setup.entryPrice.toFixed(2)} | Vol ${evalRes.setup.indicators.volumeRatio.toFixed(1)}x`,
+          });
+        } else if (evalRes.indicators) {
+          const ind = evalRes.indicators;
+          const last = candles[candles.length - 1];
+          const bias = last.close > ind.ema20 && ind.ema20 > ind.ema50 ? 'Bullish' : last.close < ind.ema20 && ind.ema20 < ind.ema50 ? 'Bearish' : 'Neutral';
+          results.push({
+            label: resolved.rawInput,
+            status: `⏳ ${bias}`,
+            score: bias === 'Neutral' ? 10 : 30,
+            detail: `RSI ${ind.rsi14.toFixed(1)} | Vol ${ind.volumeRatio.toFixed(1)}x`,
+          });
+        }
+      } catch (err) {
+        results.push({
+          label: raw.toUpperCase(),
+          status: 'ERR',
+          score: -1,
+          detail: err instanceof Error ? err.message.slice(0, 40) : 'Failed',
+        });
+      }
+    }
+
+    results.sort((a, b) => b.score - a.score);
+    const lines = [
+      `🔎 *WATCHLIST SCAN (${this.config.MARKET})*`,
+      ...results.map((r) => `• *${r.label}*: ${r.status} (${r.detail})`),
+      '',
+      'Use `/watch <SYMBOL>` to monitor the top candidate.',
+    ];
+    return lines.join('\n');
+  }
+
+  private async getNiftyBroadTrend(): Promise<'BULLISH' | 'BEARISH' | 'NEUTRAL'> {
+    if (this.broker.name === 'MOCK_REPLAY') return 'NEUTRAL';
+    const now = this.nowFn();
+    if (this.niftyTrendCache && now - this.niftyTrendCache.fetchedAt < 180_000) {
+      return this.niftyTrendCache.trend;
+    }
+
+    try {
+      const niftyCandles = await this.broker.getHistorical5mCandles('NSE:NIFTY50-INDEX', 40);
+      if (niftyCandles.length < 20) {
+        return 'NEUTRAL';
+      }
+      const closes = niftyCandles.map((c) => c.close);
+      const ema20 = calculateLatestEma(closes, 20);
+      const lastClose = closes[closes.length - 1];
+      const trend: 'BULLISH' | 'BEARISH' = lastClose >= ema20 ? 'BULLISH' : 'BEARISH';
+      this.niftyTrendCache = { fetchedAt: now, trend };
+      return trend;
+    } catch {
+      return 'NEUTRAL';
     }
   }
 

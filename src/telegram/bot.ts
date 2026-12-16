@@ -16,9 +16,25 @@ export function formatSetupCardText(setup: TradeSetup): string {
 
   if (optionSuggestion) {
     lines.push(
-      `🎯 *Suggested Option to Buy*: \`${optionSuggestion.contractSymbol}\`${optionSuggestion.premiumLtp !== undefined ? ` (LTP: ₹${optionSuggestion.premiumLtp.toFixed(2)})` : ''}`,
-      `Lot Size: \`${optionSuggestion.lotSize}\` | ITM Alternative: \`${optionSuggestion.itmAlternative}\``,
+      `🎯 *Suggested Option (${optionSuggestion.selectedMode ?? 'ATM'})*: \`${optionSuggestion.contractSymbol}\`${optionSuggestion.premiumLtp !== undefined ? ` (LTP: ₹${optionSuggestion.premiumLtp.toFixed(2)})` : ''}`,
+      `Lot Size: \`${optionSuggestion.lotSize}\`${optionSuggestion.requiredCapital !== undefined ? ` | Capital: \`₹${optionSuggestion.requiredCapital.toFixed(0)}\`` : ''} | ITM Alt: \`${optionSuggestion.itmAlternative}\``,
     );
+    if (optionSuggestion.estimatedOptionSl !== undefined && optionSuggestion.estimatedOptionTarget !== undefined) {
+      lines.push(
+        `Est. Option SL: \`₹${optionSuggestion.estimatedOptionSl.toFixed(2)}\` | Est. Target: \`₹${optionSuggestion.estimatedOptionTarget.toFixed(2)}\``,
+      );
+    }
+    if (optionSuggestion.pcr !== undefined || optionSuggestion.callWallStrike !== undefined) {
+      const oichTag = optionSuggestion.oichBias ? ` | OICH \`${optionSuggestion.oichBias}\`` : '';
+      const ivTag = optionSuggestion.iv !== undefined ? ` | IV \`${optionSuggestion.iv}%\`` : '';
+      const expTag = optionSuggestion.isExpiryDay ? ' | *0-DTE EXPIRY*' : '';
+      lines.push(
+        `OI Chain: PCR \`${optionSuggestion.pcr ?? '—'}\`${oichTag}${ivTag} | Put Wall \`${optionSuggestion.putWallStrike ?? '—'}\` | Call Wall \`${optionSuggestion.callWallStrike ?? '—'}\`${expTag}`,
+      );
+    }
+    if (optionSuggestion.oiBiasWarning) {
+      lines.push(`⚠️ *OI Caution*: ${optionSuggestion.oiBiasWarning}`);
+    }
   } else {
     lines.push(
       `Qty: \`${setup.qty}\` (Risk: ₹${setup.riskAmount.toFixed(2)} | Reward: ₹${setup.rewardAmount.toFixed(2)})`,
@@ -29,6 +45,14 @@ export function formatSetupCardText(setup: TradeSetup): string {
   lines.push(
     `Indicators: VWAP \`${indicators.vwap.toFixed(2)}\` | EMA20 \`${indicators.ema20.toFixed(2)}\` | EMA50 \`${indicators.ema50.toFixed(2)}\` | RSI \`${indicators.rsi14.toFixed(1)}\` | Vol \`${indicators.volumeRatio.toFixed(2)}x\``,
   );
+
+  if (setup.confluence) {
+    const patternStr =
+      setup.confluence.patterns.length > 0 ? setup.confluence.patterns.join(', ') : 'Momentum Close';
+    lines.push(
+      `Confluence: *${setup.confluence.grade}* (\`${setup.confluence.score}/100\`) | Pattern: \`${patternStr}\``,
+    );
+  }
 
   return lines.join('\n');
 }
@@ -80,6 +104,7 @@ export class TelegramCopilotBot implements Notifier {
           '',
           'Commands:',
           '`/watch <SYMBOL>` — Watch 1 symbol (e.g. `/watch SBIN` or `/watch NIFTY 25900 CE`)',
+          '`/scan [SYMBOLS]` — Scan watchlist & rank setups by Confluence Score',
           '`/status` — Current engine state, symbol, and open trade',
           '`/entered <PRICE>` — Confirm manual entry fill',
           '`/move_sl <PRICE>` — Update virtual SL',
@@ -121,6 +146,15 @@ export class TelegramCopilotBot implements Notifier {
         const msg = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ FYERS auth failed: ${msg}`);
       }
+    });
+
+    this.bot.command('scan', async (ctx) => {
+      if (!this.machine) return;
+      const arg = ctx.match?.trim();
+      const symbols = arg ? arg.split(/[\s,]+/).filter(Boolean) : undefined;
+      await ctx.reply('🔎 Scanning watchlist...');
+      const report = await this.machine.scanWatchlist(symbols);
+      await ctx.reply(report, { parse_mode: 'Markdown' });
     });
 
     this.bot.command('watch', async (ctx) => {

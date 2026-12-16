@@ -75,6 +75,33 @@ export interface OptionSuggestion {
   premiumLtp?: number;
   lotSize: number;
   itmAlternative: string;
+  selectedMode?: 'ATM' | 'ITM';
+  pcr?: number;
+  callWallStrike?: number;
+  putWallStrike?: number;
+  requiredCapital?: number;
+  estimatedOptionSl?: number;
+  estimatedOptionTarget?: number;
+  oiBiasWarning?: string;
+  oichBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  iv?: number;
+  isExpiryDay?: boolean;
+}
+
+export interface KeyLevelsSnapshot {
+  pdh: number | null;
+  pdl: number | null;
+  orbHigh: number | null;
+  orbLow: number | null;
+  adx14: number | null;
+  atr14: number | null;
+}
+
+export interface ConfluenceReport {
+  score: number;
+  grade: 'A+' | 'A' | 'B' | 'C';
+  patterns: string[];
+  reasons: string[];
 }
 
 export interface TradeSetup {
@@ -92,6 +119,7 @@ export interface TradeSetup {
   estimatedCharges: FeeBreakdown;
   createdAt: number;
   indicators: IndicatorSnapshot;
+  confluence?: ConfluenceReport;
   optionSuggestion?: OptionSuggestion;
 }
 

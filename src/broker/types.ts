@@ -11,6 +11,7 @@ export interface MarketDataHandlers {
 export interface MarketDataProvider {
   readonly name: string;
   getHistorical5mCandles(symbol: string, count?: number): Promise<Candle[]>;
+  getHistoricalCandles?(symbol: string, timeframeMinutes: number, count?: number): Promise<Candle[]>;
   subscribe(symbols: string[], handlers: MarketDataHandlers): Promise<void>;
   unsubscribeAll(): Promise<void>;
   disconnect(): Promise<void>;

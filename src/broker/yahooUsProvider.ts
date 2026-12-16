@@ -33,7 +33,26 @@ export class YahooUsProvider implements MarketDataProvider {
   private lastClosed1mTs = 0;
 
   async getHistorical5mCandles(symbol: string, count = 100): Promise<Candle[]> {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=5m&range=5d`;
+    const sliced = await this.getHistoricalCandles(symbol, 5, count);
+    this.lastClosed5mTs = sliced[sliced.length - 1].timestamp;
+    return sliced;
+  }
+
+  async getHistoricalCandles(
+    symbol: string,
+    timeframeMinutes: number,
+    count = 120,
+  ): Promise<Candle[]> {
+    const intervalMap: Record<number, { interval: string; range: string; aggregateFrom5m?: boolean }> = {
+      1: { interval: '1m', range: '2d' },
+      5: { interval: '5m', range: '5d' },
+      10: { interval: '5m', range: '5d', aggregateFrom5m: true },
+      15: { interval: '15m', range: '10d' },
+      30: { interval: '30m', range: '15d' },
+      60: { interval: '60m', range: '1mo' },
+    };
+    const cfg = intervalMap[timeframeMinutes] ?? intervalMap[5];
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${cfg.interval}&range=${cfg.range}`;
     const res = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0' },
     });
@@ -71,12 +90,31 @@ export class YahooUsProvider implements MarketDataProvider {
     }
 
     if (candles.length === 0) {
-      throw new Error(`No 5m candles returned for ${symbol}`);
+      throw new Error(`No ${timeframeMinutes}m candles returned for ${symbol}`);
     }
 
-    const sliced = candles.slice(-count);
-    this.lastClosed5mTs = sliced[sliced.length - 1].timestamp;
-    return sliced;
+    if (!cfg.aggregateFrom5m) {
+      return candles.slice(-count);
+    }
+
+    // Aggregate 5m candles into 10m buckets
+    const buckets = new Map<number, Candle>();
+    const bucketMs = 10 * 60_000;
+    for (const c of candles) {
+      const bucketTs = Math.floor(c.timestamp / bucketMs) * bucketMs;
+      const existing = buckets.get(bucketTs);
+      if (!existing) {
+        buckets.set(bucketTs, { ...c, timestamp: bucketTs });
+      } else {
+        existing.high = Math.max(existing.high, c.high);
+        existing.low = Math.min(existing.low, c.low);
+        existing.close = c.close;
+        existing.volume += c.volume;
+      }
+    }
+    return Array.from(buckets.values())
+      .sort((a, b) => a.timestamp - b.timestamp)
+      .slice(-count);
   }
 
   async subscribe(symbols: string[], handlers: MarketDataHandlers): Promise<void> {

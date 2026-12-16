@@ -7,8 +7,10 @@ import type {
   TradeSetup,
 } from '../types/index.js';
 import { computeIndicatorSnapshot, MIN_CANDLES_FOR_INDICATORS } from '../indicators/index.js';
+import { getIstMinutesOfDay } from '../utils/time.js';
 import { calculatePositionSizing } from './positionSizer.js';
 import { calculateFyersIntradayFees } from './fees.js';
+import { evaluateSetupConfluence } from './confluence.js';
 
 export interface StrategyConfig {
   totalCapital: number;
@@ -22,6 +24,10 @@ export interface StrategyEvaluation {
   indicators?: IndicatorSnapshot;
 }
 
+export interface MarketContext {
+  niftyTrend?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+}
+
 /**
  * Evaluates closed 5-minute candles against Long & Short intraday entry rules.
  */
@@ -33,6 +39,7 @@ export function evaluateEntrySetup(
   config: StrategyConfig,
   isOption = false,
   isIndexSpot = false,
+  marketContext?: MarketContext,
 ): StrategyEvaluation {
   if (candles.length < MIN_CANDLES_FOR_INDICATORS) {
     return {
@@ -50,6 +57,17 @@ export function evaluateEntrySetup(
 
   const indicators = computeIndicatorSnapshot(candles);
   const latest = candles[candles.length - 1];
+
+  // Opening-bell whipsaw guard: avoid first two 5m candles (09:15–09:24 IST)
+  const istMins = getIstMinutesOfDay(latest.timestamp);
+  if (istMins >= 9 * 60 + 15 && istMins < 9 * 60 + 25) {
+    return {
+      setup: null,
+      indicators,
+      rejectedReason: 'Opening-bell whipsaw guard (09:15–09:25 IST)',
+    };
+  }
+
   const { vwap, ema20, ema50, rsi14, volumeRatio } = indicators;
 
   const isLong = isIndexSpot
@@ -79,6 +97,33 @@ export function evaluateEntrySetup(
   }
 
   const direction: TradeDirection = isLong ? 'LONG' : 'SHORT';
+
+  if (!isIndexSpot && marketContext?.niftyTrend && marketContext.niftyTrend !== 'NEUTRAL') {
+    if (direction === 'LONG' && marketContext.niftyTrend === 'BEARISH') {
+      return {
+        setup: null,
+        indicators,
+        rejectedReason: 'Broad market filter: NIFTY50 is bearish (below EMA20)',
+      };
+    }
+    if (direction === 'SHORT' && marketContext.niftyTrend === 'BULLISH') {
+      return {
+        setup: null,
+        indicators,
+        rejectedReason: 'Broad market filter: NIFTY50 is bullish (above EMA20)',
+      };
+    }
+  }
+
+  const confluenceRes = evaluateSetupConfluence(direction, candles, indicators, isIndexSpot);
+  if (!confluenceRes.allowed) {
+    return {
+      setup: null,
+      indicators,
+      rejectedReason: confluenceRes.rejectReason ?? 'Confluence filter rejected',
+    };
+  }
+
   const entryPrice = latest.close;
 
   if (isIndexSpot) {
@@ -116,6 +161,7 @@ export function evaluateEntrySetup(
       estimatedCharges: calculateFyersIntradayFees(0, 0, 0, direction),
       createdAt: latest.timestamp,
       indicators,
+      confluence: confluenceRes.report,
     };
     return { setup, indicators };
   }
@@ -160,6 +206,7 @@ export function evaluateEntrySetup(
     estimatedCharges,
     createdAt: latest.timestamp,
     indicators,
+    confluence: confluenceRes.report,
   };
 
   return { setup, indicators };

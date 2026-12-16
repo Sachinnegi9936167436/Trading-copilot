@@ -13,7 +13,7 @@ import { NewsShield } from './news/newsShield.js';
 import { TradingStateMachine } from './engine/stateMachine.js';
 import { TelegramCopilotBot } from './telegram/bot.js';
 import { DashboardServer } from './web/dashboardServer.js';
-import { getIstDateString } from './utils/time.js';
+import { getIstDateString, getIstMinutesOfDay, getIstWeekday } from './utils/time.js';
 
 async function main(): Promise<void> {
   const isUsFlag = process.argv.includes('--us');
@@ -92,12 +92,54 @@ async function main(): Promise<void> {
   dashboard.start();
   bot.start();
 
+  // Scheduled Morning /auth reminder (08:45 IST) & EOD Summary (15:20 IST) on Mon-Fri
+  let morningAuthSentDate = '';
+  let eodReportSentDate = '';
+  const dailyScheduler = setInterval(() => {
+    const now = Date.now();
+    const weekday = getIstWeekday(now);
+    if (weekday === 0 || weekday === 6) return;
+
+    const today = getIstDateString(now);
+    const mins = getIstMinutesOfDay(now);
+
+    if (
+      config.MARKET === 'NSE' &&
+      config.FYERS_APP_ID &&
+      config.FYERS_SECRET_KEY &&
+      mins >= 8 * 60 + 45 &&
+      mins < 9 * 60 &&
+      morningAuthSentDate !== today
+    ) {
+      morningAuthSentDate = today;
+      const url = generateFyersAuthUrl(config.FYERS_APP_ID, config.FYERS_REDIRECT_URI);
+      void bot
+        .sendMessage(
+          `☀️ Good Morning! Refresh your daily FYERS token before 09:15 IST:\n${url}\n\nThen reply: /auth <paste_url_or_code>`,
+        )
+        .catch(() => {});
+    }
+
+    if (mins >= 15 * 60 + 20 && mins < 15 * 60 + 35 && eodReportSentDate !== today) {
+      eodReportSentDate = today;
+      const sum = machine.getDailySummary();
+      const wins = sum.trades.filter((t) => t.netPnl > 0).length;
+      const winRate = sum.tradesCount > 0 ? ((wins / sum.tradesCount) * 100).toFixed(0) : '0';
+      void bot
+        .sendMessage(
+          `📊 EOD SUMMARY (${sum.tradingDateIst})\nTrades: ${sum.tradesCount} | Wins: ${wins} (${winRate}%)\nGross P&L: ₹${sum.grossPnl.toFixed(2)}\nFYERS Charges: ₹${sum.totalCharges.toFixed(2)}\nNet P&L: ₹${sum.netPnl.toFixed(2)}`,
+        )
+        .catch(() => {});
+    }
+  }, 30_000);
+
   console.log(
     `FYERS Intraday Co-Pilot started | Mode: ${config.TRADING_MODE} | Provider: ${broker.name} | State: ${machine.getState()}`,
   );
 
   const shutdown = async () => {
     console.log('\nShutting down...');
+    clearInterval(dailyScheduler);
     machine.stopCutoffMonitor();
     newsShield.stopRssPolling();
     await dashboard.stop();

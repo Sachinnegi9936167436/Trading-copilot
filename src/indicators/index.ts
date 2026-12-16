@@ -8,6 +8,16 @@ export { calculateSessionVwapSeries, calculateLatestVwap } from './vwap.js';
 export { calculateEmaSeries, calculateLatestEma } from './ema.js';
 export { calculateRsiSeries, calculateLatestRsi } from './rsi.js';
 export { detectSwingPivots5Bar, calculateVolumeRatio } from './swing.js';
+export {
+  analyzeCandlePatterns,
+  type CandlePatternAnalysis,
+  type CandlePatternName,
+} from './patterns.js';
+export {
+  calculateAdxAndAtr,
+  calculateKeyLevels,
+  evaluateHigherTimeframe15mTrend,
+} from './marketStructure.js';
 
 /** Minimum closed 5-minute candles required to compute EMA(50), RSI(14), VWAP, and 20-bar volume */
 export const MIN_CANDLES_FOR_INDICATORS = 50;
