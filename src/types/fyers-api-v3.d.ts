@@ -22,6 +22,20 @@ declare module 'fyers-api-v3' {
       message?: string;
       candles?: Array<[number, number, number, number, number, number]>;
     }>;
+    getOptionChain(params: {
+      symbol: string;
+      strikecount: number;
+      timestamp?: string;
+    }): Promise<{
+      s?: string;
+      code?: number;
+      message?: string;
+      data?: {
+        optionsChain?: Array<Record<string, unknown>>;
+        expiryData?: Array<{ date?: string }>;
+        indiavixData?: { ltp?: number };
+      };
+    }>;
   }
 
   export interface FyersDataSocketInstance {

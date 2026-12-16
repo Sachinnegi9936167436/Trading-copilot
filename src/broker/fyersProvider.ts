@@ -306,25 +306,16 @@ export class FyersProvider implements MarketDataProvider {
   ): Promise<OptionSuggestion | null> {
     const fallback = suggestOptionStrike(rawIndex, spotPrice, direction);
     try {
-      const url = `https://api-t1.fyers.in/data/optionchain-v3?symbol=${encodeURIComponent(spotSymbol)}&strikecount=5`;
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `${this.cfg.appId}:${this.cfg.accessToken}`,
-        },
+      const json = await this.fyers.getOptionChain({
+        symbol: spotSymbol,
+        strikecount: 5,
+        timestamp: '',
       });
-      if (!res.ok) return fallback;
 
-      const json = (await res.json()) as {
-        s?: string;
-        data?: {
-          optionsChain?: OptionChainItem[];
-          expiryData?: Array<{ date?: string }>;
-          indiavixData?: { ltp?: number };
-        };
-      };
-
-      const chain = json?.data?.optionsChain;
+      const chain = json?.data?.optionsChain as OptionChainItem[] | undefined;
       if (json?.s !== 'ok' || !Array.isArray(chain) || chain.length === 0) {
+        this.checkAuthError(json);
+        console.warn('FYERS getOptionChain returned empty/non-ok:', json?.message ?? json?.s);
         return fallback;
       }
 
@@ -332,7 +323,8 @@ export class FyersProvider implements MarketDataProvider {
         expiryDate: json.data?.expiryData?.[0]?.date,
         indiaVix: json.data?.indiavixData?.ltp,
       });
-    } catch {
+    } catch (err) {
+      console.warn('FYERS getOptionChain failed:', err);
       return fallback;
     }
   }

@@ -757,6 +757,11 @@ export class TradingStateMachine {
               } catch {
                 // Keep spot chart if option history/subscription fails
               }
+            } else if (this.broker.name !== 'MOCK_REPLAY') {
+              console.warn(
+                `Option chain did not return live premium LTP for ${this.watchedSymbol.rawInput}; skipping spot-only trade.`,
+              );
+              return;
             } else {
               evaluation.setup.optionSuggestion = suggestion;
             }
