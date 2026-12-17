@@ -37,6 +37,8 @@ export class FyersProvider implements MarketDataProvider {
   private readonly builders1m = new Map<string, CandleBuilder>();
   private readonly builders5m = new Map<string, CandleBuilder>();
   private tokenAlertSentToday = '';
+  private lastSocketErrorMsg = '';
+  private lastSocketErrorAt = 0;
 
   constructor(private readonly cfg: FyersProviderConfig) {
     this.fyers = new fyersModel();
@@ -169,6 +171,10 @@ export class FyersProvider implements MarketDataProvider {
 
     const authString = `${this.cfg.appId}:${this.cfg.accessToken}`;
     const socket = fyersDataSocket.getInstance(authString);
+    if (this.socket === socket) {
+      socket.connect();
+      return;
+    }
     this.socket = socket;
 
     socket.on('connect', () => {
@@ -204,8 +210,26 @@ export class FyersProvider implements MarketDataProvider {
     });
 
     socket.on('error', (err: unknown) => {
-      const e = err instanceof Error ? err : new Error(String(err));
-      void this.handlers?.onError?.(e);
+      const errObj =
+        typeof err === 'object' && err !== null
+          ? (err as { code?: number; message?: string })
+          : undefined;
+      this.checkAuthError(errObj);
+
+      const formatted =
+        err instanceof Error
+          ? err.message
+          : errObj?.message
+            ? `${errObj.message}${errObj.code !== undefined ? ` (code ${errObj.code})` : ''}`
+            : JSON.stringify(err);
+
+      console.error('FYERS socket error:', formatted);
+      const now = Date.now();
+      if (formatted !== this.lastSocketErrorMsg || now - this.lastSocketErrorAt > 5 * 60_000) {
+        this.lastSocketErrorMsg = formatted;
+        this.lastSocketErrorAt = now;
+        void this.handlers?.onError?.(new Error(formatted));
+      }
     });
 
     socket.on('close', () => {
